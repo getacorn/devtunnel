@@ -1,4 +1,4 @@
-import type { Check, Forward, HostNameCheck, RunStatus } from '../wire.ts'
+import type { Certificate, Check, Forward, HostName, HostNameCheck, RunStatus } from '../wire.ts'
 
 // The page's pure helpers, kept out of the components so they have tests.
 
@@ -21,6 +21,32 @@ export function parseHostName(text: string): { name: string; port: number } | nu
 }
 
 export const hostsLine = (name: string) => `127.0.0.1 ${name}`
+
+/** `app.test`, or `app.test:5100` off 443. */
+export const nameLabel = (name: string, port: number) => (port === 443 ? name : `${name}:${port}`)
+
+type Trustable = NonNullable<HostNameCheck['trust']>
+
+/** The fixes the checks call for, one per kind rather than one per name, so four names behind the same
+ *  certificate get one offer to trust it. `canTrust` is false where the plugin can't trust one itself. */
+export function fixesFor(checks: HostNameCheck[], canTrust: boolean) {
+  const unresolved = [...new Set(checks.filter((check) => check.resolves.ok === false).map((check) => check.name))]
+  const reachable = checks.filter((check) => check.resolves.ok !== false)
+  const closedPorts = [...new Set(reachable.filter((check) => check.portOpen.ok === false).map((check) => check.port))]
+  const trust = new Map<string, { cert: Trustable; names: HostName[] }>()
+  const untrusted: { label: string; text: string }[] = []
+  for (const check of checks.filter((entry) => entry.certificate.ok === false)) {
+    const name = { name: check.name, port: check.port }
+    if (!canTrust || !check.trust) untrusted.push({ label: nameLabel(check.name, check.port), text: check.certificate.text })
+    else if (trust.has(check.trust.sha256)) trust.get(check.trust.sha256)!.names.push(name)
+    else trust.set(check.trust.sha256, { cert: check.trust, names: [name] })
+  }
+  return { unresolved, closedPorts, trust: [...trust.values()], untrusted }
+}
+
+/** `"Dev box", for a.test and *.b.test` */
+export const certificateText = (cert: Certificate) =>
+  `"${cert.subject}"${cert.names.length ? `, for ${cert.names.join(', ')}` : ''}`
 
 export const siteUrl = (name: string, port: number) => `https://${name}${port === 443 ? '' : `:${port}`}/`
 

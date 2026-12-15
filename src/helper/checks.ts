@@ -2,8 +2,11 @@ import { lookup } from 'node:dns/promises'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { connect } from 'node:net'
-import { checkServerIdentity, connect as tlsConnect, getCACertificates, type PeerCertificate } from 'node:tls'
+import { X509Certificate } from 'node:crypto'
+import { checkServerIdentity, connect as tlsConnect, getCACertificates, type DetailedPeerCertificate, type PeerCertificate } from 'node:tls'
 import type { Check, HostName, HostNameCheck } from '../wire.ts'
+
+type Trust = HostNameCheck['trust']
 
 // The four checks behind a host name's row, run in the helper process because the plugin's worker
 // has no network.
@@ -50,9 +53,32 @@ const issuer = (cert: PeerCertificate): string => {
   return Array.isArray(name) ? name.join(', ') : name ?? 'an unknown issuer'
 }
 
+/** The self-signed certificate at the top of the chain the app sent, when trusting it would make the
+ *  name trusted here. Null when the app doesn't send its root, or its certificate isn't for the name. */
+export function trustable(leaf: DetailedPeerCertificate, name: string): Trust {
+  if (!leaf.raw || checkServerIdentity(name, leaf)) return null
+  let top = leaf
+  // A self-signed certificate is its own issuer, which ends the walk.
+  while (top.issuerCertificate?.raw && top.issuerCertificate.fingerprint256 !== top.fingerprint256) top = top.issuerCertificate
+  const cert = new X509Certificate(top.raw)
+  // Not `checkIssued`, which also wants the right to sign certificates, and a self-signed site certificate
+  // doesn't have that.
+  if (cert.subject !== cert.issuer || !cert.verify(cert.publicKey)) return null
+  const subject = top.subject?.CN ?? top.subject?.O
+  return {
+    sha256: cert.fingerprint256.replaceAll(':', '').toLowerCase(),
+    subject: (Array.isArray(subject) ? subject.join(', ') : subject) ?? cert.subject,
+    names: (cert.subjectAltName ?? '').split(', ').filter((entry) => entry.startsWith('DNS:')).map((entry) => entry.slice(4)),
+    authority: cert.ca,
+    pem: cert.toString(),
+  }
+}
+
+type Tls = { check: Check; https: boolean; trust: Trust }
+
 /** Whether the certificate on the port is trusted for the name. `https: false` when the port doesn't
  *  speak TLS at all, so the app check uses plain HTTP. */
-export function certificate(name: string, port: number): Promise<{ check: Check; https: boolean }> {
+export function certificate(name: string, port: number): Promise<Tls> {
   return new Promise((resolve) => {
     const ca = trusted()
     // Not rejected here, because trust is the thing being reported: `authorized` below says whether
@@ -65,14 +91,14 @@ export function certificate(name: string, port: number): Promise<{ check: Check;
       timeout: TIMEOUT_MS,
       ...(ca ? { ca } : {}),
     })
-    const done = (result: { check: Check; https: boolean }) => {
+    const done = (result: { check: Check; https: boolean; trust?: Trust }) => {
       socket.destroy()
-      resolve(result)
+      resolve({ trust: null, ...result })
     }
     socket.once('secureConnect', () => {
-      const cert = socket.getPeerCertificate()
+      const cert = socket.getPeerCertificate(true)
       const from = issuer(cert)
-      if (!socket.authorized) return done({ https: true, check: { ok: false, text: `Not trusted here, issued by ${from}` } })
+      if (!socket.authorized) return done({ https: true, check: { ok: false, text: `Not trusted here, issued by ${from}` }, trust: trustable(cert, name) })
       const mismatch = checkServerIdentity(name, cert)
       if (mismatch) return done({ https: true, check: { ok: false, text: `Issued by ${from}, but not for ${name}` } })
       done({ https: true, check: { ok: true, text: `Trusted, issued by ${from}` } })
@@ -115,7 +141,7 @@ export function app(name: string, port: number, https: boolean): Promise<Check> 
 export async function checkName({ name, port }: HostName): Promise<HostNameCheck> {
   const skipped: Check = { ok: null, text: '' }
   const [found, open] = await Promise.all([resolves(name), portOpen(port)])
-  if (!open.ok) return { name, port, resolves: found, portOpen: open, certificate: skipped, app: skipped }
+  if (!open.ok) return { name, port, resolves: found, portOpen: open, certificate: skipped, app: skipped, trust: null }
   const tls = await certificate(name, port)
-  return { name, port, resolves: found, portOpen: open, certificate: tls.check, app: await app(name, port, tls.https) }
+  return { name, port, resolves: found, portOpen: open, certificate: tls.check, app: await app(name, port, tls.https), trust: tls.trust }
 }

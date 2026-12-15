@@ -2,7 +2,7 @@
   "$schema": "https://getacorn.dev/schemas/acorn-plugin.schema.json",
   "id": "devtunnel",
   "name": "Dev tunnels",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "baseline": "acorn-1",
   "apiVersion": "5",
   "node": "./node.js",
@@ -42,7 +42,9 @@
     ],
     "auditActions": [
       { "id": "host", "label": "Shared ports through a dev tunnel" },
-      { "id": "connect", "label": "Connected to a dev tunnel" }
+      { "id": "connect", "label": "Connected to a dev tunnel" },
+      { "id": "hosts", "label": "Pointed host names at this machine in the hosts file" },
+      { "id": "trust", "label": "Trusted an app's certificate on this machine" }
     ]
   }
 }

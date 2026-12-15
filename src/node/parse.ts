@@ -60,6 +60,7 @@ export function parseTunnel(id: string, json: unknown): Tunnel {
       .map((port) => (isObject(port) ? port.portNumber ?? port.port : port))
       .filter((port): port is number => typeof port === 'number')
       .sort((a, b) => a - b),
+    hosted: typeof tunnel.hostConnections === 'number' && tunnel.hostConnections > 0,
   }
 }
 

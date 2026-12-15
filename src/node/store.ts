@@ -1,18 +1,32 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { HOST_NAME, isPort, TUNNEL_ID, type HostName } from '../wire.ts'
+import { HOST_NAME, isPort, SHA256, TUNNEL_ID, type Certificate, type HostName } from '../wire.ts'
 
 // What the plugin remembers on this Node, as one JSON file in its own data folder: which tunnels to
-// start with the Node, the host names to check, and the pids it left running.
+// start with the Node, the host names to check, the certificates it trusted, and the pids it left
+// running.
 
 export type Saved = {
   autostartHost: string[]
   autostartConnect: string[]
   hostNames: HostName[]
+  trusted: Certificate[]
   pids: Record<string, number>
 }
 
-const EMPTY: Saved = { autostartHost: [], autostartConnect: [], hostNames: [], pids: {} }
+const EMPTY: Saved = { autostartHost: [], autostartConnect: [], hostNames: [], trusted: [], pids: {} }
+
+const certificates = (value: unknown): Certificate[] =>
+  Array.isArray(value)
+    ? value
+        .filter((entry) => typeof entry?.sha256 === 'string' && SHA256.test(entry.sha256))
+        .map((entry) => ({
+          sha256: entry.sha256,
+          subject: String(entry.subject ?? ''),
+          names: Array.isArray(entry.names) ? entry.names.map(String) : [],
+          authority: entry.authority === true,
+        }))
+    : []
 
 const ids = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string' && TUNNEL_ID.test(id)) : []
@@ -39,6 +53,7 @@ export function createStore(folder: string) {
       autostartHost: ids(raw?.autostartHost),
       autostartConnect: ids(raw?.autostartConnect),
       hostNames: parseHostNames(raw?.hostNames) ?? [],
+      trusted: certificates(raw?.trusted),
       pids,
     }
   } catch {

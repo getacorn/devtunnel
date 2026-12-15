@@ -1,6 +1,6 @@
 {
   "name": "acorn-devtunnel",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Share a Node's ports through a Microsoft dev tunnel, and reach them from another machine under their real host names.",

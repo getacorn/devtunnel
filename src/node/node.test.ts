@@ -1,8 +1,10 @@
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { PluginRequestContext } from 'acorn-plugin-types'
 import { describe, expect, it, vi } from 'vitest'
+import { hostsEdit } from './hosts.ts'
 import { createHandler } from './index.ts'
 import { createProcesses, isOurs } from './processes.ts'
 import type { Service } from './service.ts'
@@ -17,6 +19,8 @@ const fakeService = () =>
     startHost: vi.fn(async () => {}),
     addPort: vi.fn(async () => {}),
     setAutostart: vi.fn(),
+    trust: vi.fn(async () => {}),
+    untrust: vi.fn(async () => {}),
   }) as unknown as Service & Record<string, ReturnType<typeof vi.fn>>
 
 describe('routes', () => {
@@ -44,8 +48,40 @@ describe('routes', () => {
     expect(bad.status).toBe(400)
   })
 
+  it('trusts only a certificate named by its SHA-256, for a plain host name', async () => {
+    const service = fakeService()
+    const handle = createHandler(service)
+    const sha256 = 'a'.repeat(64)
+    const trust = (body: unknown) => handle(new Request('http://x/trust', { method: 'POST', body: JSON.stringify(body) }), device)
+    expect((await trust({ name: 'app.example.test', port: 443, sha256 })).status).toBe(200)
+    expect(service.trust).toHaveBeenCalledWith('app.example.test', 443, sha256)
+    expect((await trust({ name: "app'; rm -rf /", port: 443, sha256 })).status).toBe(400)
+    expect((await trust({ name: 'app.example.test', port: 443, sha256: 'nope' })).status).toBe(400)
+    expect((await handle(new Request(`http://x/trust/${sha256}`, { method: 'DELETE' }), device)).status).toBe(200)
+    expect(service.untrust).toHaveBeenCalledWith(sha256)
+    expect((await handle(new Request('http://x/trust/my-app', { method: 'DELETE' }), device)).status).toBe(400)
+  })
+
   it('answers 404 for anything else', async () => {
     expect((await createHandler(fakeService())(new Request('http://x/nope'), device)).status).toBe(404)
+  })
+})
+
+describe('hosts file', () => {
+  it('refuses anything but plain host names', () => {
+    expect(() => hostsEdit(["x' /etc/passwd '"])).toThrow()
+  })
+
+  // BSD sed's in-place flag, which is the one macOS has.
+  it.runIf(process.platform === 'darwin')('writes its block once, keeps the rest, and takes it out again', () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'devtunnel-hosts-')), 'hosts')
+    writeFileSync(file, '127.0.0.1 localhost') // no newline at the end, like a hand-edited file
+    const edit = (names: string[]) => execFileSync('/bin/sh', ['-c', hostsEdit(names, file)])
+    edit(['a.example.test', 'b.example.test'])
+    edit(['a.example.test'])
+    expect(readFileSync(file, 'utf8')).toBe('127.0.0.1 localhost\n# acorn-devtunnel begin\n127.0.0.1 a.example.test\n# acorn-devtunnel end\n')
+    edit([])
+    expect(readFileSync(file, 'utf8')).toBe('127.0.0.1 localhost\n')
   })
 })
 

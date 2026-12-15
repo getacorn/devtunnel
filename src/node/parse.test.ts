@@ -61,13 +61,13 @@ describe('parseTunnelIds', () => {
 
 describe('parseTunnel', () => {
   it('reads ports and whether this plugin made it', () => {
-    const json = { tunnel: { tunnelId: 'app.aue', labels: ['acorn'], ports: [{ portNumber: 5100 }, { portNumber: 443 }] } }
-    expect(parseTunnel('app', json)).toEqual({ id: 'app.aue', managed: true, ports: [443, 5100] })
+    const json = { tunnel: { tunnelId: 'app.aue', labels: ['acorn'], hostConnections: 1, ports: [{ portNumber: 5100 }, { portNumber: 443 }] } }
+    expect(parseTunnel('app', json)).toEqual({ id: 'app.aue', managed: true, ports: [443, 5100], hosted: true })
   })
 
   it('marks an unlabelled tunnel as made elsewhere, and survives a failed show', () => {
-    expect(parseTunnel('other', { tunnelId: 'other', ports: [] })).toEqual({ id: 'other', managed: false, ports: [] })
-    expect(parseTunnel('other', null)).toEqual({ id: 'other', managed: false, ports: [] })
+    expect(parseTunnel('other', { tunnelId: 'other', ports: [] })).toEqual({ id: 'other', managed: false, ports: [], hosted: false })
+    expect(parseTunnel('other', null)).toEqual({ id: 'other', managed: false, ports: [], hosted: false })
   })
 })
 

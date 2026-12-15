@@ -1,5 +1,10 @@
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
+import { createServer as createTlsServer } from 'node:https'
 import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { checkName, portOpen, resolves } from './checks.ts'
 
@@ -39,5 +44,23 @@ describe('checks', () => {
     expect(check.portOpen.ok).toBe(true)
     expect(check.certificate).toEqual({ ok: null, text: 'Plain HTTP, no certificate' })
     expect(check.app).toEqual({ ok: true, text: 'Answered 200' })
+  })
+  it('offers the self-signed certificate an app sends, only for the names it covers', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'devtunnel-cert-'))
+    const [key, cert] = [join(folder, 'key.pem'), join(folder, 'cert.pem')]
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '1', '-subj', '/CN=Test app', '-addext', 'subjectAltName=DNS:app.localhost', '-addext', 'basicConstraints=critical,CA:FALSE', '-addext', 'keyUsage=digitalSignature,keyEncipherment'], { stdio: 'ignore' })
+    const tls = createTlsServer({ key: readFileSync(key), cert: readFileSync(cert) }, (_, response) => response.end())
+    await new Promise<void>((resolve) => tls.listen(0, '127.0.0.1', resolve))
+    const tlsPort = (tls.address() as AddressInfo).port
+    try {
+      const check = await checkName({ name: 'app.localhost', port: tlsPort })
+      expect(check.certificate.ok).toBe(false)
+      expect(check.trust).toMatchObject({ subject: 'Test app', names: ['app.localhost'], authority: false })
+      expect(check.trust?.sha256).toMatch(/^[0-9a-f]{64}$/)
+      expect(check.trust?.pem).toContain('BEGIN CERTIFICATE')
+      expect((await checkName({ name: 'other.localhost', port: tlsPort })).trust).toBeNull()
+    } finally {
+      await new Promise<void>((resolve) => tls.close(() => resolve()))
+    }
   })
 })

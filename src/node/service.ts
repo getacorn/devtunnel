@@ -1,3 +1,6 @@
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import type { CoreProcService } from 'acorn-plugin-types'
 import {
   MANAGED_LABEL,
@@ -10,6 +13,7 @@ import {
   type State,
   type Tunnel,
 } from '../wire.ts'
+import { hostsCommand } from './hosts.ts'
 import { firstLine, isHostReady, parseForward, parseJson, parseLoginPrompt, parseTunnel, parseTunnelIds, parseUser, parseVersion } from './parse.ts'
 import { createProcesses, isOurs, type Managed } from './processes.ts'
 import type { Store } from './store.ts'
@@ -27,6 +31,8 @@ const TUNNELS_TTL_MS = 30_000
 const HOST_READY_FALLBACK_MS = 20_000
 /** The ports macOS keeps from ordinary users on 127.0.0.1, which the bridge covers. */
 const PRIVILEGED_BELOW = 1024
+/** The hosts file and the keychain change behind macOS's own password prompt, which waits on a person. */
+const PROMPT_TIMEOUT_MS = 120_000
 
 const INSTALL: Partial<Record<NodeJS.Platform, string>> = {
   darwin: 'brew install --cask devtunnel',
@@ -49,7 +55,7 @@ export function createService(deps: {
   helper: string
   nodePath: string
   changed: () => void
-  audit: (action: 'host' | 'connect', details: Record<string, string | number>) => void
+  audit: (action: 'host' | 'connect' | 'hosts' | 'trust', details: Record<string, string | number>) => void
   platform?: NodeJS.Platform
 }) {
   const platform = deps.platform ?? process.platform
@@ -177,6 +183,39 @@ export function createService(deps: {
     for (const key of keysOf(`bridge:${id}`)) processes.stop(key)
   }
 
+  async function runChecks(names: HostName[]): Promise<HostNameCheck[]> {
+    if (!names.length) return []
+    const result = await deps.proc.runProcess({
+      file: deps.nodePath,
+      args: [deps.helper, 'check'],
+      cwd: deps.folder,
+      stdin: JSON.stringify({ names }),
+      timeoutMs: 60_000,
+    })
+    const parsed = parseJson(result.stdout)
+    if (!Array.isArray(parsed)) throw new Refusal(500, firstLine(result.stderr, 'The checks stopped without an answer.'))
+    return parsed as HostNameCheck[]
+  }
+
+  const KEYCHAIN = join(homedir(), 'Library/Keychains/login.keychain-db')
+  const certFolder = join(deps.folder, 'trusted')
+  const certFile = (sha256: string) => join(certFolder, `${sha256}.pem`)
+
+  // shortcut: macOS only, because it has one password prompt every Node can raise; Windows and Linux
+  // keep the copy-a-line fixes until someone needs them there.
+  const onlyMac = () => {
+    if (platform !== 'darwin') throw new Refusal(501, 'This works on macOS only. Make the change by hand on this machine.')
+  }
+
+  /** Runs a command that asks the person for their password, and says so when they cancel. */
+  async function prompted(file: string, args: string[]): Promise<void> {
+    const result = await deps.proc.runProcess({ file, args, cwd: deps.folder, timeoutMs: PROMPT_TIMEOUT_MS, env: {} })
+    if (result.code === 0) return
+    const why = `${result.stderr}\n${result.stdout}`
+    if (/cancel|-128/i.test(why)) throw new Refusal(409, 'Cancelled. Nothing changed.')
+    throw new Refusal(500, firstLine(result.stderr || result.stdout, `${file} failed with exit code ${result.code}.`))
+  }
+
   return {
     async state(): Promise<State> {
       const [cliNow, saved] = [await readCli(), store.read()]
@@ -199,6 +238,7 @@ export function createService(deps: {
         connections: runs('connect', saved.autostartConnect).map((id) => connection(id, saved.autostartConnect.includes(id))),
         hostNames: saved.hostNames,
         hostsFile: platform === 'win32' ? 'C:\\Windows\\System32\\drivers\\etc\\hosts' : '/etc/hosts',
+        trusted: saved.trusted,
       }
     },
 
@@ -280,6 +320,8 @@ export function createService(deps: {
 
     stopHost(id: string): void {
       processes.stop(`host:${id}`)
+      // The list says whether the tunnel is hosted, and this Node just stopped.
+      forget()
     },
 
     connect(id: string): void {
@@ -323,19 +365,54 @@ export function createService(deps: {
       store.write({ hostNames: names })
     },
 
-    async checks(): Promise<HostNameCheck[]> {
-      const names = store.read().hostNames
-      if (!names.length) return []
-      const result = await deps.proc.runProcess({
-        file: deps.nodePath,
-        args: [deps.helper, 'check'],
-        cwd: deps.folder,
-        stdin: JSON.stringify({ names }),
-        timeoutMs: 60_000,
+    checks: (): Promise<HostNameCheck[]> => runChecks(store.read().hostNames),
+
+    /** Writes the host names into the hosts file, pointing at this machine. An empty list takes the
+     *  plugin's lines out. */
+    async updateHostsFile(): Promise<void> {
+      onlyMac()
+      const names = [...new Set(store.read().hostNames.map((entry) => entry.name))]
+      const prompt = names.length
+        ? `Dev tunnels wants to point ${names.join(', ')} at this Mac in /etc/hosts.`
+        : 'Dev tunnels wants to take its lines out of /etc/hosts.'
+      await prompted('/usr/bin/osascript', [
+        '-e', 'on run argv',
+        '-e', 'do shell script (item 1 of argv) with prompt (item 2 of argv) with administrator privileges',
+        '-e', 'end run',
+        hostsCommand(names), prompt,
+      ])
+      deps.audit('hosts', { names: names.join(', ') || 'none' })
+    },
+
+    /** Adds the certificate the page showed for a name to the login keychain, trusted for websites.
+     *  Fetched again here and compared, so what gets trusted is what the person saw. */
+    async trust(name: string, port: number, sha256: string): Promise<void> {
+      onlyMac()
+      const [check] = await runChecks([{ name, port }])
+      const cert = check?.trust
+      if (cert?.sha256 !== sha256) throw new Refusal(409, `${name} isn't showing that certificate any more. Check again.`)
+      mkdirSync(certFolder, { recursive: true })
+      writeFileSync(certFile(sha256), cert.pem)
+      await prompted('/usr/bin/security', ['add-trusted-cert', '-r', 'trustRoot', '-p', 'ssl', '-k', KEYCHAIN, certFile(sha256)])
+      const { pem: _, ...kept } = cert
+      store.write({ trusted: [...store.read().trusted.filter((known) => known.sha256 !== sha256), kept] })
+      deps.changed()
+      deps.audit('trust', { name, certificate: cert.subject, sha256 })
+    },
+
+    /** Takes a certificate this plugin trusted out of the login keychain again. */
+    async untrust(sha256: string): Promise<void> {
+      onlyMac()
+      if (!store.read().trusted.some((known) => known.sha256 === sha256)) throw new Refusal(404, "Dev tunnels didn't trust that certificate.")
+      // Someone may have removed the trust in Keychain Access already, which fails here and is fine.
+      await prompted('/usr/bin/security', ['remove-trusted-cert', certFile(sha256)]).catch((error) => {
+        if (error instanceof Refusal && error.status === 409) throw error
       })
-      const parsed = parseJson(result.stdout)
-      if (!Array.isArray(parsed)) throw new Refusal(500, firstLine(result.stderr, 'The checks stopped without an answer.'))
-      return parsed as HostNameCheck[]
+      // Only the trust grants access; leaving the certificate behind would just be clutter, so a failure here is ignored.
+      await deps.proc.runProcess({ file: '/usr/bin/security', args: ['delete-certificate', '-Z', sha256.toUpperCase(), KEYCHAIN], cwd: deps.folder, timeoutMs: 10_000, env: {} })
+      rmSync(certFile(sha256), { force: true })
+      store.write({ trusted: store.read().trusted.filter((known) => known.sha256 !== sha256) })
+      deps.changed()
     },
 
     /** Ends what a crash left running, then starts what's marked to start with this Node. */

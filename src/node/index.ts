@@ -1,12 +1,12 @@
 import { fileURLToPath } from 'node:url'
 import type { NodePlugin, PluginRequestContext } from 'acorn-plugin-types'
-import { CHANGED_CHANNEL, isPort, PLUGIN_ID, TUNNEL_ID } from '../wire.ts'
+import { CHANGED_CHANNEL, HOST_NAME, isPort, PLUGIN_ID, SHA256, TUNNEL_ID } from '../wire.ts'
 import { createService, Refusal, type Service } from './service.ts'
 import { createStore, parseHostNames } from './store.ts'
 
 // The node half: routes over the service, and the plugin's lifecycle. Only a paired device may use
-// the routes, because hosting a tunnel opens this machine's ports and an agent's task credential
-// reaches plugin routes too.
+// the routes, because hosting a tunnel opens this machine's ports, the hosts and trust routes change
+// what this machine believes about names, and an agent's task credential reaches plugin routes too.
 
 /** The page re-reads on every frame, and a busy tunnel prints a lot, so frames go out at most this often. */
 const CHANGED_EVERY_MS = 250
@@ -25,7 +25,9 @@ export function createHandler(service: Service) {
     // `/tunnels/my-app/ports/443` matches the route `/tunnels/:id/ports/:port`.
     const [resource = '', id = '', sub, port] = pathname.split('/').filter(Boolean).map(decodeURIComponent)
     const route = [resource, id && ':id', sub, port && ':port'].filter(Boolean).join('/')
-    if (id && !TUNNEL_ID.test(id)) return fail(400, 'Tunnel ids are lowercase letters, digits and dashes, 3 to 60 long.')
+    if (resource === 'trust' ? id && !SHA256.test(id) : id && !TUNNEL_ID.test(id)) {
+      return fail(400, resource === 'trust' ? 'A certificate is named by its SHA-256, 64 hex digits.' : 'Tunnel ids are lowercase letters, digits and dashes, 3 to 60 long.')
+    }
     const done = async () => Response.json(await service.state())
 
     try {
@@ -95,6 +97,20 @@ export function createHandler(service: Service) {
         }
         case 'POST /checks':
           return Response.json(await service.checks())
+        case 'POST /hosts':
+          await service.updateHostsFile()
+          return done()
+        case 'POST /trust': {
+          const { name, port: certPort, sha256 } = await body(request)
+          if (typeof name !== 'string' || !HOST_NAME.test(name) || !isPort(certPort) || typeof sha256 !== 'string' || !SHA256.test(sha256)) {
+            return fail(400, 'Send { name, port, sha256 } for a certificate the checks offered.')
+          }
+          await service.trust(name, certPort, sha256)
+          return done()
+        }
+        case 'DELETE /trust/:id':
+          await service.untrust(id)
+          return done()
       }
     } catch (error) {
       if (error instanceof Refusal) return fail(error.status, error.message)

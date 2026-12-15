@@ -20,10 +20,13 @@ Open **Settings > Machines > Dev tunnels** and pick a Node. Set up each side on 
    port it forwards is listed with where it landed.
 4. **Host names**, on the same machine. Add each name the browser opens, with `:port` when it isn't
    443. Each name gets four checks, and the page shows how to fix any that fail:
-   - **Points here.** The name has to resolve to `127.0.0.1`. The page gives the hosts file line to add.
+   - **Points here.** The name has to resolve to `127.0.0.1`. On a Mac, **Update hosts file** writes
+     every name on the list into `/etc/hosts`. Elsewhere the page gives the line to add.
    - **Port open.** Something has to answer on `127.0.0.1` at that port.
-   - **Certificate.** This machine has to trust the app's certificate for that name. A self-signed or
-     private certificate authority must be added to this machine's trusted certificates.
+   - **Certificate.** This machine has to trust the app's certificate for that name. When the app sends
+     a self-signed certificate for the name, a Mac page shows which one it is and offers **Trust this
+     certificate**. Otherwise, add the certificate that signed it to this machine's trusted
+     certificates yourself.
    - **App.** A `GET /` with the name as its `Host` header has to answer below 500.
 
    When all four pass, **Open** opens the site in your browser.
@@ -40,8 +43,15 @@ forwarded port and drops connections from anywhere else.
 
 ## What it can and can't do
 
-- It never edits the hosts file or the trusted certificates, because both need an administrator. It
-  gives you the exact line or step.
+- On a Mac, it edits the hosts file and the login keychain only when you press the button, and macOS
+  asks for your password each time. In the hosts file it touches only its own block, between
+  `# acorn-devtunnel begin` and `# acorn-devtunnel end`. Removing every name and pressing **Update
+  hosts file** takes the block out.
+- It trusts a certificate for websites only, in your login keychain, after fetching it again and
+  checking it's the one the page showed. **Stop trusting** takes it out again. Trusting a certificate
+  means anyone holding its private key can pose as the sites it names to this Mac, so take it out
+  when you're done.
+- On Windows and Linux it doesn't edit either. It gives you the exact line or step.
 - It changes only tunnels it created. They carry the label `acorn`. Other tunnels on the account are
   listed but left alone.
 - It never makes an anonymous tunnel.
@@ -100,6 +110,7 @@ off and on, or turn on **Development mode** on its **Permissions** tab.
 ## Not included
 
 - Anonymous tunnels, and public `devtunnels.ms` web addresses.
-- Editing the hosts file, or adding certificates to the trust store.
+- Editing the hosts file, or trusting certificates, on Windows or Linux.
+- Trusting a certificate authority the app doesn't send. Export it from the machine running the app.
 - More than one account per Node.
 - One page that controls two Nodes at once. Each Node is set up from its own page.
