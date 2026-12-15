@@ -1,0 +1,34 @@
+{
+  "name": "acorn-devtunnel",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Share a Node's ports through a Microsoft dev tunnel, and reach them from another machine under their real host names.",
+  "license": "MIT",
+  "files": [
+    "dist",
+    "acorn-plugin.json",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "pnpm build:node && pnpm build:helper && pnpm build:client && cp acorn-plugin.json dist/",
+    "build:node": "vite build --config vite.node.config.mts",
+    "build:helper": "vite build --config vite.node.config.mts --mode helper",
+    "build:client": "vite build --config vite.client.config.mts",
+    "lint": "tsc --noEmit",
+    "test": "vitest run",
+    "check": "pnpm lint && pnpm test && pnpm build"
+  },
+  "dependencies": {
+    "acorn-plugin-sdk": "file:packs/acorn-plugin-sdk-1.3.0.tgz",
+    "solid-js": "^1.9.13"
+  },
+  "devDependencies": {
+    "@types/node": "^26.0.0",
+    "acorn-plugin-types": "file:packs/acorn-plugin-types-1.0.0.tgz",
+    "typescript": "^6.0.3",
+    "vite": "^8.0.16",
+    "vite-plugin-solid": "^2.11.12",
+    "vitest": "^4.1.9"
+  }
+}

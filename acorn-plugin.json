@@ -1,0 +1,48 @@
+{
+  "$schema": "https://getacorn.dev/schemas/acorn-plugin.schema.json",
+  "id": "devtunnel",
+  "name": "Dev tunnels",
+  "version": "0.1.0",
+  "baseline": "acorn-1",
+  "apiVersion": "5",
+  "node": "./node.js",
+  "client": "./client.js",
+  "emits": [{ "verb": "changed", "description": "A tunnel, a connection, or the sign-in changed. The page reads the rest." }],
+  "permissions": {
+    "api": [],
+    "events": ["plugin:devtunnel:changed"],
+    "node": {
+      "core": [],
+      "capabilities": [],
+      "secrets": false,
+      "exec": true,
+      "net": [],
+      "dataFolder": true
+    }
+  },
+  "contributions": {
+    "frames": [
+      {
+        "target": "settings",
+        "id": "dev-tunnels",
+        "label": "Dev tunnels",
+        "category": "machines",
+        "settingsScope": "node",
+        "glyph": "cable",
+        "keywords": ["tunnel", "port", "forward", "devtunnel", "host name", "remote"],
+        "sections": [
+          { "id": "account", "label": "Sign-in" },
+          { "id": "host", "label": "Share from this Node" },
+          { "id": "connect", "label": "Connect from this Node" },
+          { "id": "names", "label": "Host names" }
+        ],
+        "layout": "single",
+        "regions": { "body": { "kind": "remote", "entry": "settings" } }
+      }
+    ],
+    "auditActions": [
+      { "id": "host", "label": "Shared ports through a dev tunnel" },
+      { "id": "connect", "label": "Connected to a dev tunnel" }
+    ]
+  }
+}
